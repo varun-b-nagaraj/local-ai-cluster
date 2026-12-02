@@ -373,10 +373,11 @@ doctor_cluster() {
     say "[fail] Local AI Claude configuration isolation"
     failures=$((failures + 1))
   fi
-  if jq -e '."claudeCode.environmentVariables"[] | select(.name=="CLAUDE_CODE_SIMPLE" and .value=="1")' "$profile" >/dev/null 2>&1; then
-    say "[ok] Local AI compact prompt mode"
+  if [[ $(jq -r '."claudeCode.claudeProcessWrapper" // ""' "$profile") == "$HOME/.local/bin/claude-local-wrapper" ]] &&
+      [[ -x $HOME/.local/bin/claude-local-wrapper ]]; then
+    say "[ok] Local AI focused-tool wrapper"
   else
-    say "[fail] Local AI compact prompt mode; full Claude Code prompts are too slow on this cluster"
+    say "[fail] Local AI focused-tool wrapper"
     failures=$((failures + 1))
   fi
   default_profile="$HOME/Library/Application Support/Code/User/settings.json"

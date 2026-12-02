@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+extension_dir=$(find "$HOME/.vscode/extensions" -maxdepth 1 -type d \
+  -name 'anthropic.claude-code-*-darwin-*' -print | sort | tail -1)
+claude_bin="$extension_dir/resources/native-binary/claude"
+
+if [[ ! -x $claude_bin ]]; then
+  printf 'Claude Code extension binary not found.\n' >&2
+  exit 69
+fi
+
+system_prompt='You have Bash, Read, and Edit access to this computer. Use these tools directly when the user asks you to inspect, test, or modify local files. Never claim you cannot access files or run commands when these tools are available.'
+
+exec "$claude_bin" \
+  --tools Bash,Edit,Read \
+  --append-system-prompt "$system_prompt" \
+  "$@"

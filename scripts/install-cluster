@@ -27,13 +27,15 @@ ssh "${SSH_OPTS[@]}" "$M1" '~/.local-ai/bin/local-ai-node stop'
 
 mkdir -p "$HOME/.local/bin" "$HOME/.local-ai/logs" "$HOME/Library/LaunchAgents"
 ln -sfn "$ROOT/bin/local-ai" "$HOME/.local/bin/local-ai"
-cp "$ROOT/bin/local-ai-gateway.mjs" "$ROOT/bin/run-local-ai-gateway.mjs" "$HOME/.local/bin/"
+cp "$ROOT/bin/claude-local-wrapper" "$ROOT/bin/local-ai-gateway.mjs" "$ROOT/bin/run-local-ai-gateway.mjs" "$HOME/.local/bin/"
 cp "$stage/com.varun.local-ai.api-tunnel.plist" "$HOME/Library/LaunchAgents/"
 cp "$stage/com.varun.local-ai.model-gateway.plist" "$HOME/Library/LaunchAgents/"
 chmod 755 \
   "$ROOT/bin/local-ai" \
+  "$ROOT/bin/claude-local-wrapper" \
   "$ROOT/bin/local-ai-gateway.mjs" \
   "$ROOT/bin/run-local-ai-gateway.mjs" \
+  "$HOME/.local/bin/claude-local-wrapper" \
   "$HOME/.local/bin/local-ai-gateway.mjs" \
   "$HOME/.local/bin/run-local-ai-gateway.mjs"
 plutil -lint "$HOME/Library/LaunchAgents/com.varun.local-ai.api-tunnel.plist" "$HOME/Library/LaunchAgents/com.varun.local-ai.model-gateway.plist"
