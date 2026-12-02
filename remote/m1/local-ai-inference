@@ -6,13 +6,13 @@ MODEL="$HOME/.local-ai/models/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf"
 RPC_PORT=50053
 
 for delay in 1 2 3 5 8 13 21 30; do
-  if nc -z 127.0.0.1 "$RPC_PORT" 2>/dev/null; then
+  if nc -z -w 3 127.0.0.1 "$RPC_PORT" 2>/dev/null; then
     break
   fi
   sleep "$delay"
 done
 
-if ! nc -z 127.0.0.1 "$RPC_PORT" 2>/dev/null; then
+if ! nc -z -w 3 127.0.0.1 "$RPC_PORT" 2>/dev/null; then
   echo "RPC tunnel did not become ready on 127.0.0.1:$RPC_PORT" >&2
   exit 75
 fi

@@ -2,10 +2,30 @@
 set -euo pipefail
 
 printf 'launchctl %s\n' "$*" >>"$LOCAL_AI_TEST_STATE/calls.log"
+label=${2##*/}
+if [[ ${1:-} == bootstrap ]]; then
+  label=${3##*/}
+  label=${label%.plist}
+fi
+marker="$LOCAL_AI_TEST_STATE/launch-$label"
 case ${1:-} in
-  print) [[ -f $LOCAL_AI_TEST_STATE/local-loaded ]] ;;
-  bootstrap|kickstart) touch "$LOCAL_AI_TEST_STATE/local-loaded" ;;
-  bootout) rm -f "$LOCAL_AI_TEST_STATE/local-loaded" ;;
+  print)
+    if [[ -f $marker ]]; then
+      printf 'state = running\n'
+      exit 0
+    fi
+    exit 1
+    ;;
+  bootstrap|kickstart)
+    touch "$marker"
+    [[ $label != com.varun.local-ai.api-tunnel ]] || touch "$LOCAL_AI_TEST_STATE/local-loaded"
+    [[ $label != com.varun.local-ai.model-gateway ]] || touch "$LOCAL_AI_TEST_STATE/gateway-loaded"
+    ;;
+  bootout)
+    rm -f "$marker"
+    [[ $label != com.varun.local-ai.api-tunnel ]] || rm -f "$LOCAL_AI_TEST_STATE/local-loaded"
+    [[ $label != com.varun.local-ai.model-gateway ]] || rm -f "$LOCAL_AI_TEST_STATE/gateway-loaded"
+    ;;
   enable|disable) exit 0 ;;
   *) exit 0 ;;
 esac

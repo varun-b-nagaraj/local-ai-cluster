@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.varun.local-ai.model-gateway</string>
+  <key>ProgramArguments</key><array>
+    <string>__NODE__</string><string>__HOME__/.local/bin/run-local-ai-gateway.mjs</string>
+  </array>
+  <key>EnvironmentVariables</key><dict>
+    <key>LOCAL_AI_GATEWAY_PORT</key><string>18082</string>
+    <key>LOCAL_AI_LOCAL_UPSTREAM</key><string>http://127.0.0.1:18080</string>
+  </dict>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>5</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>WorkingDirectory</key><string>__HOME__/.local/bin</string>
+  <key>StandardOutPath</key><string>__HOME__/.local-ai/logs/model-gateway.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.local-ai/logs/model-gateway.err.log</string>
+</dict></plist>

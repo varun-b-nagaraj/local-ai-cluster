@@ -4,7 +4,10 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 M1=weatherserver
 TP=weather-lenovo
+NODE=$(command -v node || true)
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10)
+
+[[ -n $NODE ]] || { echo "Node.js is required for the local model gateway" >&2; exit 69; }
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
@@ -14,6 +17,7 @@ for name in com.varun.local-ai.rpc-tunnel.plist com.varun.local-ai.inference.pli
   sed "s|__HOME__|/Users/varunbhadurgattenagaraj|g" "$ROOT/remote/m1/$name" >"$stage/$name"
 done
 sed "s|__HOME__|$HOME|g" "$ROOT/services/com.varun.local-ai.api-tunnel.plist" >"$stage/com.varun.local-ai.api-tunnel.plist"
+sed -e "s|__HOME__|$HOME|g" -e "s|__NODE__|$NODE|g" "$ROOT/services/com.varun.local-ai.model-gateway.plist" >"$stage/com.varun.local-ai.model-gateway.plist"
 
 ssh "${SSH_OPTS[@]}" "$M1" 'mkdir -p ~/.local-ai/bin ~/.local-ai/logs ~/Library/LaunchAgents'
 scp "${SSH_OPTS[@]}" "$stage/local-ai-node" "$stage/local-ai-inference" "$M1:.local-ai/bin/"
@@ -23,10 +27,18 @@ ssh "${SSH_OPTS[@]}" "$M1" '~/.local-ai/bin/local-ai-node stop'
 
 mkdir -p "$HOME/.local/bin" "$HOME/.local-ai/logs" "$HOME/Library/LaunchAgents"
 ln -sfn "$ROOT/bin/local-ai" "$HOME/.local/bin/local-ai"
+cp "$ROOT/bin/local-ai-gateway.mjs" "$ROOT/bin/run-local-ai-gateway.mjs" "$HOME/.local/bin/"
 cp "$stage/com.varun.local-ai.api-tunnel.plist" "$HOME/Library/LaunchAgents/"
-chmod 755 "$ROOT/bin/local-ai"
-plutil -lint "$HOME/Library/LaunchAgents/com.varun.local-ai.api-tunnel.plist"
+cp "$stage/com.varun.local-ai.model-gateway.plist" "$HOME/Library/LaunchAgents/"
+chmod 755 \
+  "$ROOT/bin/local-ai" \
+  "$ROOT/bin/local-ai-gateway.mjs" \
+  "$ROOT/bin/run-local-ai-gateway.mjs" \
+  "$HOME/.local/bin/local-ai-gateway.mjs" \
+  "$HOME/.local/bin/run-local-ai-gateway.mjs"
+plutil -lint "$HOME/Library/LaunchAgents/com.varun.local-ai.api-tunnel.plist" "$HOME/Library/LaunchAgents/com.varun.local-ai.model-gateway.plist"
 launchctl disable "gui/$(id -u)/com.varun.local-ai.api-tunnel"
+launchctl disable "gui/$(id -u)/com.varun.local-ai.model-gateway"
 
 if ssh "${SSH_OPTS[@]}" "$TP" true 2>/dev/null; then
   ssh "${SSH_OPTS[@]}" "$TP" 'mkdir -p ~/.config/systemd/user ~/.local-ai/cache/qwen3-coder'

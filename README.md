@@ -6,9 +6,10 @@ This cluster runs Qwen3-Coder across the M1 MacBook Air and the Lenovo WSL2 host
 
 ```text
 VS Code / Claude Code on M4
-  -> 127.0.0.1:18080
-  -> supervised SSH tunnel over Tailscale
-  -> M1 llama-server on 127.0.0.1:8080
+  -> 127.0.0.1:18082
+  -> local model-aware gateway
+      -> qwen3-coder -> 127.0.0.1:18080 -> SSH tunnel -> M1 llama-server
+      -> Claude model -> api.anthropic.com
   -> Metal on the M1
   -> supervised direct M1-to-ThinkPad SSH tunnel
   -> ThinkPad RPC CPU worker on 127.0.0.1:50052
@@ -48,7 +49,7 @@ local-ai logs
 local-ai doctor
 ```
 
-`start` is idempotent and does not reload a healthy model. It checks both workers, verifies matching llama.cpp revisions, starts the RPC worker, validates the direct M1-to-ThinkPad path, starts inference, starts the M4 API tunnel, and waits for readiness.
+`start` is idempotent and does not reload a healthy or still-loading model. When the M1 inference process and its direct RPC tunnel are already running, it preserves them and only ensures the M4 API tunnel is available. From a stopped state, it checks both workers, verifies matching llama.cpp revisions, starts the RPC worker, validates the direct M1-to-ThinkPad path, starts inference, and waits for readiness. Worker port probes have bounded timeouts.
 
 `stop` disables and stops the inference server, both dedicated tunnels, and the RPC worker. Disabled service state persists across reboots, so compute remains free for training until the next explicit start. An unreachable worker is reported as unknown, never assumed stopped.
 
@@ -75,17 +76,17 @@ WSL2 must be awake for the ThinkPad service to exist. A systemd user unit cannot
 
 `Local AI Cluster.app` and `Local AI Status.app` are installed in `~/Applications` and on the Desktop. They appear in Spotlight and can be dragged to the Dock. The toggle launcher backgrounds long model loading and reports progress through notifications.
 
-The native Shortcuts app denied automation access during installation. The app launcher is fully functional; creating a native Shortcuts entry remains an optional one-time UI action after Shortcuts automation is approved.
+No native Shortcuts entry was created: macOS's `shortcuts` CLI can list, view, run, and sign shortcuts but cannot create one, and safe UI automation could not dispatch the creation action. Use `Local AI Cluster.app` from Desktop, Applications, Spotlight, or the Dock as the one-click toggle.
 
 ## VS Code
 
-The existing `Local AI` profile was updated in place. It uses the graphical Claude Code panel and `http://127.0.0.1:18080`, with all Opus/Sonnet/Haiku auxiliary requests mapped to `qwen3-coder`.
+The existing `Local AI` profile uses the graphical Claude Code panel and `http://127.0.0.1:18082`. A model-aware local gateway routes the `qwen3-coder` custom model to the cluster and routes other model IDs to Anthropic, preserving the account's built-in model choices. It forwards the signed-in Claude authorization and OAuth capability headers without logging credentials or request contents. The underlying cluster SSH tunnel remains on `127.0.0.1:18080`.
 
-The profile sets `CLAUDE_CONFIG_DIR=~/.claude-local-ai`, disables account MCP servers and plugins, turns off screenshot/open-file auto-attachment, and disables thinking and prompt suggestions. Built-in Read, Edit, Bash, Git, and IDE tools remain available. This prevents the global Neon plugin, ElevenLabs MCP server, hosted conversation state, and account configuration from inflating local prompts.
+The profile sets `CLAUDE_CONFIG_DIR=~/.claude-local-ai`, disables account MCP servers and plugins, turns off screenshot/open-file auto-attachment, and disables thinking and prompt suggestions. Sign in to Claude in this profile to use hosted models through the gateway; Qwen requests are routed locally and do not forward authentication credentials to the M1. Built-in Read, Edit, Bash, Git, and IDE tools remain available.
 
 The captured first request is about 69.8 KB, roughly 17–23K tokens depending on tokenization, with 25 built-in coding tools. The previous request was about 90K tokens. `CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072` makes compaction use the real server window for the custom alias.
 
-The Default VS Code profile has no local base URL or model override and continues to use hosted Claude normally.
+The Default VS Code profile and `~/.claude/settings.json` are unchanged. They continue to use hosted Claude normally.
 
 Qwen3-Coder is text-only. Do not attach screenshots in the Local AI profile.
 
@@ -112,9 +113,11 @@ scripts/benchmark-api
 scripts/benchmark-api --long
 ```
 
-The long benchmark sends a measured prompt near 120K tokens. It is intentionally separate because, at the previous 13.96 prompt tokens/s result, a full run can take more than two hours.
+The first server load with `-c 131072` completed in about 41m40s while Tailscale connectivity was being restored and the RPC cache was filled to about 7.6 GiB. This was not a clean warm-start benchmark.
 
-Previous validated 4K results were about 13.96 prompt tokens/s, 6.83 generation tokens/s, and six minutes for a cold load. Final 128K results must not be recorded until the ThinkPad is online and the substantial prompt test completes.
+`scripts/test-api` passed health/model alias, Anthropic messages, streaming, tool call/result, and cancellation checks. The isolated Claude Code task read and edited a JavaScript file, and its test printed `AGENT_TEST_OK`. The request grew to about 20K tokens; the uncached prefill reached 13.8 tokens/s at 16K tokens, while a cached follow-up measured 3.4 prompt tokens/s and 2.5 generation tokens/s. The CLI emitted `unrecognized_model` events and did not exit cleanly, so this is not a clean end-to-end harness pass or a test of the graphical VS Code panel.
+
+During that long request the ThinkPad RPC service used about 11 GiB of 13 GiB RAM (11.1 GiB peak) and 288 MiB of 16 GiB swap; M1 swap use was about 3.0–3.4 GiB of 4 GiB. The server loaded with 128K configured and served the 20K-token task, but a prompt near the full 128K window was not tested. The `--long` benchmark remains intentionally unrun because long-context prefill is slow and memory headroom is limited. The previous 4K baseline was about 13.96 prompt tokens/s, 6.83 generation tokens/s, and six minutes for cold startup.
 
 ## Updating safely
 

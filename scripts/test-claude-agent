@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BASE=${ANTHROPIC_BASE_URL:-http://127.0.0.1:18080}
+BASE=${ANTHROPIC_BASE_URL:-http://127.0.0.1:18082}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -22,11 +22,8 @@ JS
   git init -q
   git add math.js test.mjs
   ANTHROPIC_BASE_URL="$BASE" \
-  ANTHROPIC_AUTH_TOKEN=local \
   ANTHROPIC_MODEL=qwen3-coder \
-  ANTHROPIC_DEFAULT_OPUS_MODEL=qwen3-coder \
-  ANTHROPIC_DEFAULT_SONNET_MODEL=qwen3-coder \
-  ANTHROPIC_DEFAULT_HAIKU_MODEL=qwen3-coder \
+  ANTHROPIC_CUSTOM_MODEL_OPTION=qwen3-coder \
   CLAUDE_CONFIG_DIR="$HOME/.claude-local-ai" \
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
   ENABLE_CLAUDEAI_MCP_SERVERS=false \

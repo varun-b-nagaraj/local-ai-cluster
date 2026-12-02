@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+TEST_STATE=$(mktemp -d /private/tmp/local-ai-node-test.XXXXXX)
+TEST_HOME=$(mktemp -d /private/tmp/local-ai-node-home.XXXXXX)
+trap 'rm -rf "$TEST_STATE" "$TEST_HOME"' EXIT
+
+export LOCAL_AI_TEST_STATE=$TEST_STATE
+export HOME=$TEST_HOME
+export PATH="$ROOT/tests/fake-bin:/usr/bin:/bin:/usr/sbin:/sbin"
+mkdir -p "$HOME/Library/LaunchAgents" "$HOME/.local-ai/logs"
+touch "$TEST_STATE/local-rpc-ready"
+touch "$HOME/Library/LaunchAgents/com.varun.local-ai.rpc-tunnel.plist"
+touch "$HOME/Library/LaunchAgents/com.varun.local-ai.inference.plist"
+
+"$ROOT/remote/m1/local-ai-node" start
+[[ -f "$TEST_STATE/launch-com.varun.local-ai.rpc-tunnel" ]]
+[[ -f "$TEST_STATE/launch-com.varun.local-ai.inference" ]]
+if grep -q 'launchctl kickstart' "$TEST_STATE/calls.log"; then
+  echo 'FAIL: new services were unnecessarily kickstarted after bootstrap' >&2
+  exit 1
+fi
+
+: >"$TEST_STATE/calls.log"
+"$ROOT/remote/m1/local-ai-node" start
+if grep -q 'launchctl kickstart' "$TEST_STATE/calls.log"; then
+  echo 'FAIL: repeated start kickstarted a running service' >&2
+  exit 1
+fi
+
+echo 'M1 service start is idempotent.'

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+[[ -f "$LOCAL_AI_TEST_STATE/local-rpc-ready" ]]

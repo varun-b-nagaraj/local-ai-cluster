@@ -42,7 +42,7 @@ case ${host:-} in
       *'systemctl --user is-active'*) [[ -f $LOCAL_AI_TEST_STATE/rpc ]] && echo active || echo inactive ;;
       *'systemctl --user enable --now'*) touch "$LOCAL_AI_TEST_STATE/rpc" ;;
       *'systemctl --user disable --now'*) rm -f "$LOCAL_AI_TEST_STATE/rpc" ;;
-      *'nc -z 127.0.0.1 50052'*) [[ -f $LOCAL_AI_TEST_STATE/rpc ]] ;;
+      *'nc -z -w 3 127.0.0.1 50052'*) [[ -f $LOCAL_AI_TEST_STATE/rpc ]] ;;
       *) exit 0 ;;
     esac
     ;;

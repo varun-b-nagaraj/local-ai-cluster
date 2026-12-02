@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BASE=${ANTHROPIC_BASE_URL:-http://127.0.0.1:18080}
+BASE=${ANTHROPIC_BASE_URL:-http://127.0.0.1:18082}
 MODEL=${ANTHROPIC_MODEL:-qwen3-coder}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -41,7 +41,7 @@ curl -fsS "$BASE/v1/messages" -H 'content-type: application/json' -H 'anthropic-
 echo "[5/5] cancellation"
 curl -fsSN "$BASE/v1/messages" -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' \
   -d "{\"model\":\"$MODEL\",\"max_tokens\":4096,\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Count upward forever, one number per line.\"}]}" \
-  | head -c 2048 >/dev/null || true
+  2>/dev/null | head -c 2048 >/dev/null || true
 
 echo "API compatibility checks passed."
 
