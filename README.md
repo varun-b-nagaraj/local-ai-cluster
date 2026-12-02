@@ -80,11 +80,11 @@ No native Shortcuts entry was created: macOS's `shortcuts` CLI can list, view, r
 
 ## VS Code
 
-The existing `Local AI` profile uses the graphical Claude Code panel and `http://127.0.0.1:18082`. A model-aware local gateway routes the `qwen3-coder` custom model to the cluster and routes other model IDs to Anthropic, preserving the account's built-in model choices. It forwards the signed-in Claude authorization and OAuth capability headers without logging credentials or request contents. The underlying cluster SSH tunnel remains on `127.0.0.1:18080`.
+The existing `Local AI` profile uses the graphical Claude Code panel and `http://127.0.0.1:18082`. A model-aware local gateway routes the `qwen3-coder` custom model to the cluster. The underlying cluster SSH tunnel remains on `127.0.0.1:18080`.
 
-The profile sets `CLAUDE_CONFIG_DIR=~/.claude-local-ai`, disables account MCP servers and plugins, turns off screenshot/open-file auto-attachment, and disables thinking and prompt suggestions. Sign in to Claude in this profile to use hosted models through the gateway; Qwen requests are routed locally and do not forward authentication credentials to the M1. Built-in Read, Edit, Bash, Git, and IDE tools remain available.
+The profile sets `CLAUDE_CONFIG_DIR=~/.claude-local-ai`, disables account MCP servers and plugins, turns off screenshot/open-file auto-attachment, and disables thinking and prompt suggestions. It uses a `local-only` placeholder API key because compact mode does not read Claude OAuth credentials. The gateway strips this placeholder before sending requests to the M1. Use the Default VS Code profile for hosted Claude models.
 
-The captured first request is about 69.8 KB, roughly 17–23K tokens depending on tokenization, with 25 built-in coding tools. The previous request was about 90K tokens. `CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072` makes compaction use the real server window for the custom alias.
+`CLAUDE_CODE_SIMPLE=1` keeps the local profile usable on the split M1/ThinkPad cluster. It sends only the core Bash, Edit, and Read tools. A measured fresh `hi` request fell from 78.6 KB and 19,645 input tokens to 4.2 KB and 1,061 input tokens. Full Claude Code mode is still available in the Default profile, but its 17–20K-token initial requests take several minutes on the ThinkPad CPU worker. `CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072` makes compaction use the real server window for the custom alias.
 
 The Default VS Code profile and `~/.claude/settings.json` are unchanged. They continue to use hosted Claude normally.
 

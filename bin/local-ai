@@ -361,16 +361,22 @@ doctor_cluster() {
     say "[fail] Local AI profile model picker overrides the built-in Claude models"
     failures=$((failures + 1))
   fi
-  if jq -e '[(."claudeCode.environmentVariables" // [])[] | select(.name=="ANTHROPIC_AUTH_TOKEN" and .value=="local")] | length == 0' "$profile" >/dev/null 2>&1; then
-    say "[ok] Claude credentials are not replaced by a local-only token"
+  if jq -e '."claudeCode.environmentVariables"[] | select(.name=="ANTHROPIC_API_KEY" and .value=="local-only")' "$profile" >/dev/null 2>&1; then
+    say "[ok] Local AI profile has compact-mode placeholder credentials"
   else
-    say "[fail] Local-only auth token prevents hosted model access through the gateway"
+    say "[fail] Local AI profile is missing compact-mode placeholder credentials"
     failures=$((failures + 1))
   fi
   if jq -e '."claudeCode.environmentVariables"[] | select(.name=="CLAUDE_CONFIG_DIR" and .value=="/Users/varunnagaraj/.claude-local-ai")' "$profile" >/dev/null 2>&1; then
     say "[ok] Local AI Claude configuration isolation"
   else
     say "[fail] Local AI Claude configuration isolation"
+    failures=$((failures + 1))
+  fi
+  if jq -e '."claudeCode.environmentVariables"[] | select(.name=="CLAUDE_CODE_SIMPLE" and .value=="1")' "$profile" >/dev/null 2>&1; then
+    say "[ok] Local AI compact prompt mode"
+  else
+    say "[fail] Local AI compact prompt mode; full Claude Code prompts are too slow on this cluster"
     failures=$((failures + 1))
   fi
   default_profile="$HOME/Library/Application Support/Code/User/settings.json"

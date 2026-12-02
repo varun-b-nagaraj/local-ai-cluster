@@ -34,6 +34,7 @@ class Handler(BaseHTTPRequestHandler):
                 "rough_token_upper_bound": length // 3,
                 "system_characters": len(system),
                 "tool_count": len(payload.get("tools", [])),
+                "tool_names": [tool.get("name", "") for tool in payload.get("tools", []) if isinstance(tool, dict)],
                 "tool_schema_bytes": len(json.dumps(payload.get("tools", []), separators=(",", ":"))),
                 "message_bytes": len(messages),
                 "model": payload.get("model"),
