@@ -1,0 +1,24 @@
+[Unit]
+Description=llama.cpp RPC worker for the local AI cluster
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=LLAMA_CACHE=%h/.local-ai/cache/qwen3-coder
+Environment=GGML_RPC_DEBUG=1
+WorkingDirectory=%h/.local-ai/llama.cpp
+ExecStart=%h/.local-ai/llama.cpp/build/bin/ggml-rpc-server -H 127.0.0.1 -p 50052 -t 6 -c
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+KillSignal=SIGTERM
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=%h/.local-ai/cache
+
+[Install]
+WantedBy=default.target
+

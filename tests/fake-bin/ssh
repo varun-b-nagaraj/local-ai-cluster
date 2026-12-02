@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+while (($#)); do
+  case $1 in
+    -o|-i|-p|-J) shift 2 ;;
+    -*) shift ;;
+    *) host=$1; shift; break ;;
+  esac
+done
+command_text=$*
+printf 'ssh host=%s command=%s\n' "${host:-none}" "$command_text" >>"$LOCAL_AI_TEST_STATE/calls.log"
+
+case ${host:-} in
+  weatherserver)
+    [[ ${M1_REACHABLE:-1} == 1 ]] || exit 255
+    case $command_text in
+      true) exit 0 ;;
+      *'git -C ~/.local-ai/llama.cpp rev-parse HEAD'*) echo ce94c097bc2e6d8023728ce9f85de8247264d8b7 ;;
+      *'local-ai-node status'*)
+        if [[ -f $LOCAL_AI_TEST_STATE/inference ]]; then
+          echo 'com.varun.local-ai.rpc-tunnel state=running pid=101'
+          echo 'com.varun.local-ai.inference state=running pid=102'
+        else
+          echo 'com.varun.local-ai.rpc-tunnel state=stopped pid=none'
+          echo 'com.varun.local-ai.inference state=stopped pid=none'
+        fi
+        ;;
+      *'local-ai-node start'*) touch "$LOCAL_AI_TEST_STATE/inference" "$LOCAL_AI_TEST_STATE/api-ready" ;;
+      *'local-ai-node stop'*) rm -f "$LOCAL_AI_TEST_STATE/inference" "$LOCAL_AI_TEST_STATE/api-ready" ;;
+      *'local-ai-node logs'*) echo 'fake logs' ;;
+      *'pgrep -f'*) [[ -f $LOCAL_AI_TEST_STATE/inference ]] ;;
+      *'ssh -o '*'weather-lenovo'*) [[ ${TP_REACHABLE:-1} == 1 ]] ;;
+      *) exit 0 ;;
+    esac
+    ;;
+  weather-lenovo)
+    [[ ${TP_REACHABLE:-1} == 1 ]] || exit 255
+    case $command_text in
+      true) exit 0 ;;
+      *'git -C ~/.local-ai/llama.cpp rev-parse HEAD'*) echo ce94c097bc2e6d8023728ce9f85de8247264d8b7 ;;
+      *'systemctl --user is-active'*) [[ -f $LOCAL_AI_TEST_STATE/rpc ]] && echo active || echo inactive ;;
+      *'systemctl --user enable --now'*) touch "$LOCAL_AI_TEST_STATE/rpc" ;;
+      *'systemctl --user disable --now'*) rm -f "$LOCAL_AI_TEST_STATE/rpc" ;;
+      *'nc -z 127.0.0.1 50052'*) [[ -f $LOCAL_AI_TEST_STATE/rpc ]] ;;
+      *) exit 0 ;;
+    esac
+    ;;
+  *) exit 255 ;;
+esac
+

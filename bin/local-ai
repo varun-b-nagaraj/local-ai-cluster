@@ -1,0 +1,392 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+source_path=${BASH_SOURCE[0]}
+while [[ -L "$source_path" ]]; do
+  source_dir=$(cd -P "$(dirname "$source_path")" && pwd)
+  source_path=$(readlink "$source_path")
+  [[ $source_path = /* ]] || source_path="$source_dir/$source_path"
+done
+ROOT=$(cd -P "$(dirname "$source_path")/.." && pwd)
+# shellcheck source=../config/cluster.env
+source "$ROOT/config/cluster.env"
+
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=15 -o ServerAliveCountMax=2)
+LOG_DIR="$HOME/.local-ai/logs"
+LOCAL_LABEL=com.varun.local-ai.api-tunnel
+LOCAL_PLIST="$HOME/Library/LaunchAgents/$LOCAL_LABEL.plist"
+DOMAIN="gui/$(id -u)"
+
+mkdir -p "$LOG_DIR"
+
+say() { printf '%s\n' "$*"; }
+warn() { printf 'warning: %s\n' "$*" >&2; }
+die() { local message=$1 code=${2:-1}; printf 'error: %s\n' "$message" >&2; exit "$code"; }
+reachable() { ssh "${SSH_OPTS[@]}" "$1" true >/dev/null 2>&1; }
+api_ready() { curl -fsS --max-time 3 "http://127.0.0.1:$LOCAL_API_PORT/health" 2>/dev/null | grep -q '"status"[[:space:]]*:[[:space:]]*"ok"'; }
+notify() { /usr/bin/osascript -e "display notification \"$2\" with title \"Local AI Cluster\" subtitle \"$1\"" >/dev/null 2>&1 || true; }
+
+local_loaded() { launchctl print "$DOMAIN/$LOCAL_LABEL" >/dev/null 2>&1; }
+
+start_local_tunnel() {
+  launchctl enable "$DOMAIN/$LOCAL_LABEL"
+  if ! local_loaded; then
+    launchctl bootstrap "$DOMAIN" "$LOCAL_PLIST"
+  fi
+  launchctl kickstart "$DOMAIN/$LOCAL_LABEL" >/dev/null
+}
+
+stop_local_tunnel() {
+  launchctl disable "$DOMAIN/$LOCAL_LABEL"
+  if local_loaded; then
+    launchctl bootout "$DOMAIN/$LOCAL_LABEL" || true
+  fi
+}
+
+cluster_state() {
+  if api_ready; then
+    echo healthy
+    return
+  fi
+  if ! reachable "$M1_HOST"; then
+    echo unreachable
+    return
+  fi
+  remote_status=$(ssh "${SSH_OPTS[@]}" "$M1_HOST" '~/.local-ai/bin/local-ai-node status' 2>/dev/null || true)
+  if grep -q 'com.varun.local-ai.inference state=running' <<<"$remote_status"; then
+    echo loading
+  elif ! reachable "$THINKPAD_HOST"; then
+    echo unreachable
+  else
+    echo stopped
+  fi
+}
+
+start_cluster() {
+  local do_notify=false wait_seconds=900
+  while (($#)); do
+    case $1 in
+      --notify) do_notify=true ;;
+      --no-wait) wait_seconds=0 ;;
+      *) die "unknown start option: $1" 64 ;;
+    esac
+    shift
+  done
+
+  if api_ready; then
+    say "Local AI cluster is already ready."
+    if $do_notify; then
+      notify Ready "The local Qwen coding model is ready."
+    fi
+    return 0
+  fi
+
+  say "Checking worker connectivity..."
+  reachable "$M1_HOST" || die "M1 ($M1_HOST / $M1_TAILSCALE_IP) is unreachable over SSH. The cluster state is unknown." 69
+  reachable "$THINKPAD_HOST" || die "ThinkPad ($THINKPAD_HOST / $THINKPAD_TAILSCALE_IP) is unreachable over SSH. Wake Windows/WSL or restore Tailscale; it is not safe to treat this as stopped." 69
+
+  m1_rev=$(ssh "${SSH_OPTS[@]}" "$M1_HOST" 'git -C ~/.local-ai/llama.cpp rev-parse HEAD')
+  tp_rev=$(ssh "${SSH_OPTS[@]}" "$THINKPAD_HOST" 'git -C ~/.local-ai/llama.cpp rev-parse HEAD')
+  [[ $m1_rev == "$LLAMA_REVISION" && $tp_rev == "$LLAMA_REVISION" ]] || die "llama.cpp revision mismatch: expected $LLAMA_REVISION, M1=$m1_rev, ThinkPad=$tp_rev" 78
+
+  say "Starting the ThinkPad RPC worker..."
+  ssh "${SSH_OPTS[@]}" "$THINKPAD_HOST" 'systemctl --user enable --now local-ai-rpc.service'
+  for _ in {1..15}; do
+    ssh "${SSH_OPTS[@]}" "$THINKPAD_HOST" 'nc -z 127.0.0.1 50052' >/dev/null 2>&1 && break
+    sleep 1
+  done
+  ssh "${SSH_OPTS[@]}" "$THINKPAD_HOST" 'nc -z 127.0.0.1 50052' >/dev/null 2>&1 || die "ThinkPad RPC service did not open localhost:$THINKPAD_RPC_PORT. Run: local-ai logs" 70
+
+  say "Verifying the direct M1-to-ThinkPad path..."
+  ssh "${SSH_OPTS[@]}" "$M1_HOST" "ssh ${SSH_OPTS[*]} $THINKPAD_HOST 'nc -z 127.0.0.1 $THINKPAD_RPC_PORT'" >/dev/null || die "M1 cannot reach the ThinkPad through its direct SSH alias." 69
+
+  say "Starting the direct RPC tunnel and inference service..."
+  ssh "${SSH_OPTS[@]}" "$M1_HOST" '~/.local-ai/bin/local-ai-node start'
+  start_local_tunnel
+
+  if ((wait_seconds == 0)); then
+    say "Model loading started in the background. Check with: local-ai status"
+    return
+  fi
+
+  say "Waiting for the 128K model to load (cold startup previously took about six minutes)..."
+  started=$SECONDS
+  while ((SECONDS - started < wait_seconds)); do
+    if api_ready; then
+      elapsed=$((SECONDS - started))
+      say "Local AI ready after ${elapsed}s: http://127.0.0.1:$LOCAL_API_PORT"
+      if $do_notify; then
+        notify Ready "Qwen3-Coder is ready in the Local AI VS Code profile."
+      fi
+      return 0
+    fi
+    if ! ssh "${SSH_OPTS[@]}" "$M1_HOST" 'pgrep -f "[l]lama-server.*Qwen3-Coder" >/dev/null' 2>/dev/null; then
+      warn "Inference process is not present yet; launchd may be waiting for RPC."
+    fi
+    sleep 10
+  done
+  $do_notify && notify Failed "The model did not become ready. Run local-ai logs."
+  die "model did not become ready within ${wait_seconds}s; run local-ai logs" 70
+}
+
+stop_cluster() {
+  local m1_ok=false tp_ok=false
+  reachable "$M1_HOST" && m1_ok=true
+  reachable "$THINKPAD_HOST" && tp_ok=true
+
+  stop_local_tunnel
+  if $m1_ok; then
+    ssh "${SSH_OPTS[@]}" "$M1_HOST" '~/.local-ai/bin/local-ai-node stop' || warn "could not fully stop M1 services"
+  else
+    warn "M1 unreachable; its inference state could not be changed"
+  fi
+  if $tp_ok; then
+    ssh "${SSH_OPTS[@]}" "$THINKPAD_HOST" 'systemctl --user disable --now local-ai-rpc.service' || warn "could not stop ThinkPad RPC service"
+  else
+    warn "ThinkPad unreachable; its RPC state could not be changed"
+  fi
+  if $m1_ok && $tp_ok; then
+    say "Local AI cluster stopped; model memory has been released."
+    if [[ ${1:-} == --notify ]]; then
+      notify Stopped "Worker services and dedicated tunnels are stopped."
+    fi
+    return 0
+  else
+    die "one or more workers were unreachable; the cluster may still be running remotely" 69
+  fi
+}
+
+status_cluster() {
+  m1_state=unreachable
+  tp_state=unreachable
+  rpc_state=unknown
+  tunnel_state=unknown
+  inference_state=unknown
+  model="-"
+  context="-"
+  m1_memory="-"
+  tp_memory="-"
+  progress="-"
+  relevant_error="-"
+
+  if reachable "$M1_HOST"; then
+    m1_state=reachable
+    node_status=$(ssh "${SSH_OPTS[@]}" "$M1_HOST" '~/.local-ai/bin/local-ai-node status' 2>/dev/null || true)
+    tunnel_state=$(awk '/rpc-tunnel/{sub(/.*state=/,""); sub(/ .*/,""); print; exit}' <<<"$node_status")
+    inference_state=$(awk '/inference/{sub(/.*state=/,""); sub(/ .*/,""); print; exit}' <<<"$node_status")
+    m1_memory=$(ssh "${SSH_OPTS[@]}" "$M1_HOST" 'memory_pressure 2>/dev/null | awk "/System-wide memory free percentage:/{print \$5 \" free\"}"; sysctl -n vm.swapusage 2>/dev/null' | tr '\n' ' ')
+    if [[ $inference_state == running ]]; then
+      progress=$(ssh "${SSH_OPTS[@]}" "$M1_HOST" "grep -E 'load|buffer|RPC|model' ~/.local-ai/logs/inference.err.log 2>/dev/null | tail -1" || true)
+    else
+      relevant_error=$(ssh "${SSH_OPTS[@]}" "$M1_HOST" "grep -E -i 'error|failed|fatal|out of memory|invalid' ~/.local-ai/logs/inference.err.log ~/.local-ai/logs/rpc-tunnel.err.log 2>/dev/null | tail -1" || true)
+    fi
+  fi
+  if reachable "$THINKPAD_HOST"; then
+    tp_state=reachable
+    rpc_state=$(ssh "${SSH_OPTS[@]}" "$THINKPAD_HOST" 'systemctl --user is-active local-ai-rpc.service 2>/dev/null || true')
+    tp_memory=$(ssh "${SSH_OPTS[@]}" "$THINKPAD_HOST" 'free -h | awk "/^Mem:/{printf \"%s/%s RAM, \",\$3,\$2}/^Swap:/{printf \"%s/%s swap\",\$3,\$2}"')
+  fi
+
+  if api_ready; then
+    overall=healthy
+    model=$MODEL_ALIAS
+    context=$CONTEXT_SIZE
+    api_state=ready
+  elif [[ $m1_state == reachable && $inference_state == running ]]; then
+    overall=loading
+    model=$MODEL_ALIAS
+    context=$CONTEXT_SIZE
+    api_state=loading
+  elif [[ $m1_state == unreachable || $tp_state == unreachable ]]; then
+    overall=unreachable
+    api_state=unavailable
+  else
+    overall=stopped
+    api_state=stopped
+  fi
+
+  cat <<EOF
+Cluster:       $overall
+M1:            $m1_state ($M1_HOST)
+ThinkPad:      $tp_state ($THINKPAD_HOST)
+RPC service:   ${rpc_state:-unknown}
+Direct tunnel: ${tunnel_state:-unknown}
+Inference:     ${inference_state:-unknown}
+Local API:     $api_state (127.0.0.1:$LOCAL_API_PORT)
+Model:         $model
+Context:       $context
+M1 memory:     ${m1_memory:-unknown}
+ThinkPad mem:  ${tp_memory:-unknown}
+Progress:      ${progress:--}
+Last error:    ${relevant_error:--}
+EOF
+  if [[ $overall == unreachable ]]; then
+    warn "unreachable is not the same as stopped; no remote processes were assumed dead"
+  fi
+}
+
+doctor_cluster() {
+  failures=0
+  say "Local AI cluster doctor"
+  for host in "$M1_HOST" "$THINKPAD_HOST"; do
+    if reachable "$host"; then
+      say "[ok] SSH: $host"
+    else
+      say "[fail] SSH: $host (check host power, WSL, Tailscale, and BatchMode key auth)"
+      failures=$((failures + 1))
+    fi
+  done
+  if reachable "$M1_HOST"; then
+    ssh "${SSH_OPTS[@]}" "$M1_HOST" "test -s \"\$HOME/$MODEL_PATH\"" && say "[ok] model file on M1" || { say "[fail] model file missing on M1"; failures=$((failures + 1)); }
+    m1_rev=$(ssh "${SSH_OPTS[@]}" "$M1_HOST" 'git -C ~/.local-ai/llama.cpp rev-parse HEAD' 2>/dev/null || echo missing)
+    [[ $m1_rev == "$LLAMA_REVISION" ]] && say "[ok] M1 llama.cpp revision" || { say "[fail] M1 revision $m1_rev"; failures=$((failures + 1)); }
+    if ssh "${SSH_OPTS[@]}" "$M1_HOST" "grep -q -- '-c 131072' ~/.local-ai/bin/local-ai-inference && grep -q -- '-ctk q4_0' ~/.local-ai/bin/local-ai-inference && grep -q -- '-ctv q4_0' ~/.local-ai/bin/local-ai-inference && grep -q -- '--jinja' ~/.local-ai/bin/local-ai-inference"; then
+      say "[ok] M1 128K Q4 KV and Jinja tool configuration"
+    else
+      say "[fail] M1 inference configuration is incomplete or stale"
+      failures=$((failures + 1))
+    fi
+    if ssh "${SSH_OPTS[@]}" "$M1_HOST" 'test -f ~/Library/LaunchAgents/com.varun.local-ai.rpc-tunnel.plist -a -f ~/Library/LaunchAgents/com.varun.local-ai.inference.plist'; then
+      say "[ok] M1 launchd services installed"
+    else
+      say "[fail] M1 launchd services missing"
+      failures=$((failures + 1))
+    fi
+    remote_node_status=$(ssh "${SSH_OPTS[@]}" "$M1_HOST" '~/.local-ai/bin/local-ai-node status' 2>/dev/null || true)
+    if grep -q 'com.varun.local-ai.inference state=running' <<<"$remote_node_status" && ! local_loaded; then
+      start_local_tunnel
+      say "[repaired] M4 API tunnel was missing while inference was running"
+    fi
+    recent_m1_error=$(ssh "${SSH_OPTS[@]}" "$M1_HOST" "grep -E -i 'out of memory|failed to allocate|invalid.*context|rpc.*error' ~/.local-ai/logs/inference.err.log 2>/dev/null | tail -1" || true)
+    if [[ -n $recent_m1_error ]]; then
+      say "[warn] recent M1 error: $recent_m1_error"
+    fi
+  fi
+  if reachable "$THINKPAD_HOST"; then
+    tp_rev=$(ssh "${SSH_OPTS[@]}" "$THINKPAD_HOST" 'git -C ~/.local-ai/llama.cpp rev-parse HEAD' 2>/dev/null || echo missing)
+    [[ $tp_rev == "$LLAMA_REVISION" ]] && say "[ok] ThinkPad llama.cpp revision" || { say "[fail] ThinkPad revision $tp_rev"; failures=$((failures + 1)); }
+    if ssh "${SSH_OPTS[@]}" "$THINKPAD_HOST" 'systemctl --user show-environment >/dev/null 2>&1'; then
+      say "[ok] ThinkPad systemd user manager"
+    else
+      say "[fail] ThinkPad systemd user manager unavailable"
+      failures=$((failures + 1))
+    fi
+    if ssh "${SSH_OPTS[@]}" "$THINKPAD_HOST" 'grep -q "127.0.0.1 -p 50052" ~/.config/systemd/user/local-ai-rpc.service && grep -q -- "-c" ~/.config/systemd/user/local-ai-rpc.service'; then
+      say "[ok] ThinkPad loopback RPC service and tensor cache"
+    else
+      say "[fail] ThinkPad RPC unit missing or unsafe"
+      failures=$((failures + 1))
+    fi
+  fi
+  [[ -f $LOCAL_PLIST ]] && say "[ok] M4 API tunnel service installed" || { say "[fail] missing $LOCAL_PLIST"; failures=$((failures + 1)); }
+  if lsof -nP -iTCP:"$LOCAL_API_PORT" -sTCP:LISTEN >/dev/null 2>&1 && ! local_loaded; then
+    say "[fail] local port $LOCAL_API_PORT is occupied by a non-cluster process"
+    failures=$((failures + 1))
+  else
+    say "[ok] local API port ownership"
+  fi
+  profile="$HOME/Library/Application Support/Code/User/profiles/32a7f2ee/settings.json"
+  if jq -e --arg url "http://127.0.0.1:$LOCAL_API_PORT" '."claudeCode.environmentVariables"[] | select(.name=="ANTHROPIC_BASE_URL" and .value==$url)' "$profile" >/dev/null 2>&1; then
+    say "[ok] VS Code Local AI profile endpoint"
+  else
+    say "[fail] VS Code Local AI profile endpoint"
+    failures=$((failures + 1))
+  fi
+  if jq -e '."claudeCode.environmentVariables"[] | select(.name=="CLAUDE_CONFIG_DIR" and .value=="/Users/varunnagaraj/.claude-local-ai")' "$profile" >/dev/null 2>&1; then
+    say "[ok] Local AI Claude configuration isolation"
+  else
+    say "[fail] Local AI Claude configuration isolation"
+    failures=$((failures + 1))
+  fi
+  default_profile="$HOME/Library/Application Support/Code/User/settings.json"
+  if jq -e '[(."claudeCode.environmentVariables" // [])[] | select(.name=="ANTHROPIC_BASE_URL")] | length == 0' "$default_profile" >/dev/null 2>&1; then
+    say "[ok] Default VS Code profile has no local API override"
+  else
+    say "[fail] Default VS Code profile has a local API override"
+    failures=$((failures + 1))
+  fi
+  extension_package=$(find "$HOME/.vscode/extensions" -maxdepth 2 -path '*/anthropic.claude-code-*/package.json' -print 2>/dev/null | sort | tail -1)
+  if [[ -n $extension_package ]]; then
+    say "[ok] Claude Code extension $(jq -r .version "$extension_package")"
+  else
+    say "[fail] Claude Code VS Code extension not found"
+    failures=$((failures + 1))
+  fi
+  if api_ready; then
+    say "[ok] Anthropic-compatible API health"
+    if curl -fsS --max-time 10 "http://127.0.0.1:$LOCAL_API_PORT/v1/messages/count_tokens" -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' -d '{"model":"qwen3-coder","messages":[{"role":"user","content":"doctor"}]}' | jq -e '.input_tokens > 0' >/dev/null; then
+      say "[ok] Anthropic token-count endpoint and model alias"
+    else
+      say "[fail] Anthropic token-count endpoint or model alias"
+      failures=$((failures + 1))
+    fi
+  else
+    say "[info] API is not ready; this is expected when stopped or loading"
+  fi
+  ((failures == 0)) || die "$failures diagnostic check(s) failed" 70
+}
+
+logs_cluster() {
+  say "===== M4 API tunnel"
+  tail -n 80 "$LOG_DIR/api-tunnel.err.log" 2>/dev/null || true
+  if reachable "$M1_HOST"; then
+    say "===== M1 inference and RPC tunnel"
+    ssh "${SSH_OPTS[@]}" "$M1_HOST" '~/.local-ai/bin/local-ai-node logs 160'
+  fi
+  if reachable "$THINKPAD_HOST"; then
+    say "===== ThinkPad RPC"
+    ssh "${SSH_OPTS[@]}" "$THINKPAD_HOST" 'journalctl --user -u local-ai-rpc.service -n 120 --no-pager'
+  fi
+}
+
+toggle_cluster() {
+  background=false
+  [[ ${1:-} == --background ]] && background=true
+  state=$(cluster_state)
+  case $state in
+    healthy|loading)
+      stop_cluster --notify
+      ;;
+    stopped)
+      if $background; then
+        notify Starting "Workers are starting; model loading will continue in the background."
+        nohup "$0" start --notify >"$LOG_DIR/controller-start.log" 2>&1 &
+        say "Local AI startup launched in the background."
+      else
+        start_cluster
+      fi
+      ;;
+    unreachable)
+      die "a worker is unreachable; refusing to guess whether the cluster is stopped" 69
+      ;;
+  esac
+}
+
+usage() {
+  cat <<EOF
+usage: local-ai {start|stop|restart|status|toggle|logs|doctor}
+
+  start [--no-wait]       start workers, tunnels, and inference
+  stop                    intentionally stop and disable cluster services
+  restart                 stop, then start
+  status                  show connectivity, services, API, and memory
+  toggle [--background]   start if stopped, stop if running
+  logs                    show cluster-specific logs only
+  doctor                  diagnose connectivity and configuration
+EOF
+}
+
+command=${1:-status}
+shift || true
+case $command in
+  start) start_cluster "$@" ;;
+  stop) stop_cluster "$@" ;;
+  restart) stop_cluster; start_cluster "$@" ;;
+  status) status_cluster ;;
+  toggle) toggle_cluster "$@" ;;
+  logs) logs_cluster ;;
+  doctor) doctor_cluster ;;
+  help|-h|--help) usage ;;
+  *) usage >&2; exit 64 ;;
+esac
+

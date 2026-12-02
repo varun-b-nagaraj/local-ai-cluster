@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+uid=$(id -u)
+domain="gui/$uid"
+tunnel_label="com.varun.local-ai.rpc-tunnel"
+server_label="com.varun.local-ai.inference"
+agents="$HOME/Library/LaunchAgents"
+
+loaded() {
+  launchctl print "$domain/$1" >/dev/null 2>&1
+}
+
+start_one() {
+  local label=$1 plist=$2
+  launchctl enable "$domain/$label"
+  if ! loaded "$label"; then
+    launchctl bootstrap "$domain" "$plist"
+  fi
+  launchctl kickstart "$domain/$label" >/dev/null
+}
+
+stop_one() {
+  local label=$1
+  launchctl disable "$domain/$label"
+  if loaded "$label"; then
+    launchctl bootout "$domain/$label"
+  fi
+}
+
+case "${1:-status}" in
+  start)
+    start_one "$tunnel_label" "$agents/$tunnel_label.plist"
+    for _ in {1..20}; do
+      nc -z 127.0.0.1 50053 2>/dev/null && break
+      sleep 1
+    done
+    nc -z 127.0.0.1 50053 2>/dev/null || {
+      echo "RPC tunnel is not ready; inference service was not started" >&2
+      exit 75
+    }
+    start_one "$server_label" "$agents/$server_label.plist"
+    ;;
+  stop)
+    stop_one "$server_label" || true
+    stop_one "$tunnel_label" || true
+    ;;
+  restart)
+    "$0" stop
+    "$0" start
+    ;;
+  status)
+    for label in "$tunnel_label" "$server_label"; do
+      if loaded "$label"; then
+        state=$(launchctl print "$domain/$label" 2>/dev/null | awk -F'= ' '/state =/{print $2; exit}')
+        pid=$(launchctl print "$domain/$label" 2>/dev/null | awk -F'= ' '/pid =/{print $2; exit}')
+        printf '%s state=%s pid=%s\n' "$label" "${state:-unknown}" "${pid:-none}"
+      else
+        printf '%s state=stopped pid=none\n' "$label"
+      fi
+    done
+    ;;
+  logs)
+    tail -n "${2:-120}" "$HOME/.local-ai/logs/inference.log" "$HOME/.local-ai/logs/inference.err.log" "$HOME/.local-ai/logs/rpc-tunnel.err.log" 2>/dev/null || true
+    ;;
+  *)
+    echo "usage: local-ai-node {start|stop|restart|status|logs}" >&2
+    exit 64
+    ;;
+esac
+

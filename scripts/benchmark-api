@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+BASE=${ANTHROPIC_BASE_URL:-http://127.0.0.1:18080}
+MODEL=${ANTHROPIC_MODEL:-qwen3-coder}
+LONG=false
+[[ ${1:-} == --long ]] && LONG=true
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+sizes=(1024 8192 32768)
+$LONG && sizes+=(120000)
+
+printf '%-12s %-12s %-12s %-12s %-12s\n' target_tokens actual_tokens prompt_tps generation_tps elapsed_s
+for target in "${sizes[@]}"; do
+  python3 - "$target" "$MODEL" >"$work/request.json" <<'PY'
+import json, sys
+target = int(sys.argv[1])
+model = sys.argv[2]
+# Repeated short identifiers tokenize predictably but still exercise attention.
+text = " ".join(f"v{i % 997}" for i in range(target))
+json.dump({"model": model, "max_tokens": 32, "messages": [{"role": "user", "content": text + "\nReply with OK."}]}, sys.stdout)
+PY
+  actual=$(curl -fsS "$BASE/v1/messages/count_tokens" -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' --data-binary @"$work/request.json" | jq -r '.input_tokens')
+  begin=$(python3 -c 'import time; print(time.monotonic())')
+  curl -fsS "$BASE/v1/messages" -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' --data-binary @"$work/request.json" >"$work/response.json"
+  end=$(python3 -c 'import time; print(time.monotonic())')
+  elapsed=$(python3 -c "print(round($end - $begin, 2))")
+  prompt_tps=$(jq -r '.timings.prompt_per_second // "n/a"' "$work/response.json")
+  generation_tps=$(jq -r '.timings.predicted_per_second // "n/a"' "$work/response.json")
+  printf '%-12s %-12s %-12s %-12s %-12s\n' "$target" "$actual" "$prompt_tps" "$generation_tps" "$elapsed"
+done
+

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+APP_DIR="$HOME/Applications"
+DESKTOP="$HOME/Desktop"
+
+mkdir -p "$APP_DIR"
+osacompile -o "$APP_DIR/Local AI Cluster.app" "$ROOT/macos/Local AI Cluster.applescript"
+osacompile -o "$APP_DIR/Local AI Status.app" "$ROOT/macos/Local AI Status.applescript"
+ln -sfn "$APP_DIR/Local AI Cluster.app" "$DESKTOP/Local AI Cluster.app"
+ln -sfn "$APP_DIR/Local AI Status.app" "$DESKTOP/Local AI Status.app"
+
+echo "Installed Local AI Cluster and Local AI Status in ~/Applications and on the Desktop."
+

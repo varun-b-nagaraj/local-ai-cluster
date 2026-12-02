@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+printf 'curl %s\n' "$*" >>"$LOCAL_AI_TEST_STATE/calls.log"
+if [[ $* == *'/health'* && -f $LOCAL_AI_TEST_STATE/api-ready ]]; then
+  printf '{"status":"ok"}\n'
+  exit 0
+fi
+exit 22
+

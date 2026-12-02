@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+BASE=${ANTHROPIC_BASE_URL:-http://127.0.0.1:18080}
+MODEL=${ANTHROPIC_MODEL:-qwen3-coder}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+echo "[1/5] health and model alias"
+curl -fsS "$BASE/health" | jq -e '.status == "ok"' >/dev/null
+curl -fsS "$BASE/v1/models" | jq -e --arg model "$MODEL" '.data[] | select(.id == $model)' >/dev/null
+
+echo "[2/5] Anthropic /v1/messages"
+curl -fsS "$BASE/v1/messages" \
+  -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' \
+  -d "{\"model\":\"$MODEL\",\"max_tokens\":32,\"messages\":[{\"role\":\"user\",\"content\":\"Reply with exactly API_OK\"}]}" \
+  | tee "$work/basic.json" | jq -e '.type == "message" and (.content | length > 0)' >/dev/null
+
+echo "[3/5] streaming SSE"
+curl -fsSN "$BASE/v1/messages" \
+  -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' \
+  -d "{\"model\":\"$MODEL\",\"max_tokens\":32,\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Reply with exactly STREAM_OK\"}]}" \
+  >"$work/stream.sse"
+grep -q 'message_start' "$work/stream.sse"
+grep -q 'message_stop' "$work/stream.sse"
+
+echo "[4/5] tool call and tool result"
+cat >"$work/tool-request.json" <<JSON
+{"model":"$MODEL","max_tokens":256,"tools":[{"name":"read_text","description":"Read a named text file","input_schema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}],"messages":[{"role":"user","content":"Use read_text on notes.txt. Do not answer without calling the tool."}]}
+JSON
+curl -fsS "$BASE/v1/messages" -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' \
+  --data-binary @"$work/tool-request.json" >"$work/tool.json"
+jq -e '.content[] | select(.type == "tool_use" and .name == "read_text")' "$work/tool.json" >/dev/null
+tool_id=$(jq -r '.content[] | select(.type == "tool_use") | .id' "$work/tool.json" | head -1)
+cat >"$work/tool-result.json" <<JSON
+{"model":"$MODEL","max_tokens":64,"messages":[{"role":"user","content":"Use read_text on notes.txt."},{"role":"assistant","content":$(jq -c '.content' "$work/tool.json")},{"role":"user","content":[{"type":"tool_result","tool_use_id":"$tool_id","content":"LOCAL_TOOL_RESULT_OK"}]}]}
+JSON
+curl -fsS "$BASE/v1/messages" -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' \
+  --data-binary @"$work/tool-result.json" | jq -e '.content | length > 0' >/dev/null
+
+echo "[5/5] cancellation"
+curl -fsSN "$BASE/v1/messages" -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' \
+  -d "{\"model\":\"$MODEL\",\"max_tokens\":4096,\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Count upward forever, one number per line.\"}]}" \
+  | head -c 2048 >/dev/null || true
+
+echo "API compatibility checks passed."
+

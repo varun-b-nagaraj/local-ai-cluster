@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+TEST_STATE=$(mktemp -d /private/tmp/local-ai-controller-test.XXXXXX)
+TEST_HOME=$(mktemp -d /private/tmp/local-ai-controller-home.XXXXXX)
+export LOCAL_AI_TEST_STATE=$TEST_STATE
+export HOME=$TEST_HOME
+export PATH="$ROOT/tests/fake-bin:/usr/bin:/bin:/usr/sbin:/sbin"
+mkdir -p "$HOME/Library/LaunchAgents"
+touch "$HOME/Library/LaunchAgents/com.varun.local-ai.api-tunnel.plist"
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+assert_log() { grep -q -- "$1" "$TEST_STATE/calls.log" || fail "missing call: $1"; }
+
+echo '[1/4] start from stopped state'
+"$ROOT/bin/local-ai" start --no-wait >"$TEST_STATE/start.out"
+grep -q 'Model loading started' "$TEST_STATE/start.out" || fail 'start did not report loading'
+[[ -f $TEST_STATE/rpc && -f $TEST_STATE/inference && -f $TEST_STATE/local-loaded ]] || fail 'start did not establish every service'
+assert_log 'systemctl --user enable --now local-ai-rpc.service'
+assert_log 'local-ai-node start'
+
+echo '[2/4] repeated start is idempotent'
+: >"$TEST_STATE/calls.log"
+"$ROOT/bin/local-ai" start --no-wait >"$TEST_STATE/repeat.out"
+grep -q 'already ready' "$TEST_STATE/repeat.out" || fail 'repeat start did not detect readiness'
+if grep -q 'systemctl.*enable' "$TEST_STATE/calls.log"; then fail 'repeat start touched worker service'; fi
+
+echo '[3/4] intentional stop disables both workers'
+"$ROOT/bin/local-ai" stop >"$TEST_STATE/stop.out"
+[[ ! -f $TEST_STATE/rpc && ! -f $TEST_STATE/inference && ! -f $TEST_STATE/local-loaded ]] || fail 'stop left a service running'
+assert_log 'systemctl --user disable --now local-ai-rpc.service'
+assert_log 'local-ai-node stop'
+
+echo '[4/4] unreachable worker is not treated as stopped'
+: >"$TEST_STATE/calls.log"
+export TP_REACHABLE=0
+set +e
+"$ROOT/bin/local-ai" start --no-wait >"$TEST_STATE/unreachable.out" 2>&1
+code=$?
+set -e
+[[ $code == 69 ]] || fail "unreachable start returned $code instead of 69"
+grep -q 'not safe to treat this as stopped' "$TEST_STATE/unreachable.out" || fail 'unreachable error was not explicit'
+if grep -q 'local-ai-node start' "$TEST_STATE/calls.log"; then fail 'M1 started despite unreachable worker'; fi
+
+echo 'Controller integration tests passed.'
+

@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+M1=weatherserver
+TP=weather-lenovo
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10)
+
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+
+cp "$ROOT/remote/m1/local-ai-node" "$ROOT/remote/m1/local-ai-inference" "$stage/"
+for name in com.varun.local-ai.rpc-tunnel.plist com.varun.local-ai.inference.plist; do
+  sed "s|__HOME__|/Users/varunbhadurgattenagaraj|g" "$ROOT/remote/m1/$name" >"$stage/$name"
+done
+sed "s|__HOME__|$HOME|g" "$ROOT/services/com.varun.local-ai.api-tunnel.plist" >"$stage/com.varun.local-ai.api-tunnel.plist"
+
+ssh "${SSH_OPTS[@]}" "$M1" 'mkdir -p ~/.local-ai/bin ~/.local-ai/logs ~/Library/LaunchAgents'
+scp "${SSH_OPTS[@]}" "$stage/local-ai-node" "$stage/local-ai-inference" "$M1:.local-ai/bin/"
+scp "${SSH_OPTS[@]}" "$stage/com.varun.local-ai.rpc-tunnel.plist" "$stage/com.varun.local-ai.inference.plist" "$M1:Library/LaunchAgents/"
+ssh "${SSH_OPTS[@]}" "$M1" 'chmod 755 ~/.local-ai/bin/local-ai-node ~/.local-ai/bin/local-ai-inference; plutil -lint ~/Library/LaunchAgents/com.varun.local-ai.*.plist'
+ssh "${SSH_OPTS[@]}" "$M1" '~/.local-ai/bin/local-ai-node stop'
+
+mkdir -p "$HOME/.local/bin" "$HOME/.local-ai/logs" "$HOME/Library/LaunchAgents"
+ln -sfn "$ROOT/bin/local-ai" "$HOME/.local/bin/local-ai"
+cp "$stage/com.varun.local-ai.api-tunnel.plist" "$HOME/Library/LaunchAgents/"
+chmod 755 "$ROOT/bin/local-ai"
+plutil -lint "$HOME/Library/LaunchAgents/com.varun.local-ai.api-tunnel.plist"
+launchctl disable "gui/$(id -u)/com.varun.local-ai.api-tunnel"
+
+if ssh "${SSH_OPTS[@]}" "$TP" true 2>/dev/null; then
+  ssh "${SSH_OPTS[@]}" "$TP" 'mkdir -p ~/.config/systemd/user ~/.local-ai/cache/qwen3-coder'
+  scp "${SSH_OPTS[@]}" "$ROOT/remote/thinkpad/local-ai-rpc.service" "$TP:.config/systemd/user/"
+  ssh "${SSH_OPTS[@]}" "$TP" 'systemctl --user daemon-reload; systemctl --user disable --now local-ai-rpc.service'
+  echo "Cluster services installed. They remain stopped until: local-ai start"
+else
+  echo "M4 and M1 services installed; ThinkPad is unreachable, so its systemd service is still pending." >&2
+  exit 69
+fi
+
